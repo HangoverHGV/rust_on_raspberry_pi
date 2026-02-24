@@ -7,7 +7,7 @@ use cortex_m_rt::entry;
 use embedded_hal::digital::OutputPin;
 use panic_halt as _;
 use rp2040_hal::{
-    clocks::{init_clocks_and_plls, Clock},
+    clocks::{Clock, init_clocks_and_plls},
     pac,
     sio::Sio,
     watchdog::Watchdog,
@@ -44,12 +44,8 @@ fn main() -> ! {
     .unwrap();
 
     let sio = Sio::new(dp.SIO);
-    let pins = rp2040_hal::gpio::Pins::new(
-        dp.IO_BANK0,
-        dp.PADS_BANK0,
-        sio.gpio_bank0,
-        &mut dp.RESETS,
-    );
+    let pins =
+        rp2040_hal::gpio::Pins::new(dp.IO_BANK0, dp.PADS_BANK0, sio.gpio_bank0, &mut dp.RESETS);
     let mut led = pins.gpio25.into_push_pull_output();
     let mut led_on = false;
 
@@ -108,13 +104,19 @@ fn main() -> ! {
                             // React to known commands.
                             match &line_buf[..line_len] {
                                 b"help" => {
-                                    usb_serial::write_str(&mut serial, "Commands: help, ping, status, led\r\n");
+                                    usb_serial::write_str(
+                                        &mut serial,
+                                        "Commands: help, ping, status, led\r\n",
+                                    );
                                 }
                                 b"ping" => {
                                     usb_serial::write_str(&mut serial, "pong\r\n");
                                 }
                                 b"status" => {
-                                    usb_serial::write_str(&mut serial, "OK — running on RP2040\r\n");
+                                    usb_serial::write_str(
+                                        &mut serial,
+                                        "OK — running on RP2040\r\n",
+                                    );
                                 }
                                 b"led" => {
                                     led_on = !led_on;
@@ -127,7 +129,10 @@ fn main() -> ! {
                                     }
                                 }
                                 _ => {
-                                    usb_serial::write_str(&mut serial, "Unknown command. Type 'help'.\r\n");
+                                    usb_serial::write_str(
+                                        &mut serial,
+                                        "Unknown command. Type 'help'.\r\n",
+                                    );
                                 }
                             }
 
@@ -177,7 +182,9 @@ fn main() -> ! {
                     digits[d] = b'0' + (n % 10) as u8;
                     n /= 10;
                     d += 1;
-                    if n == 0 { break; }
+                    if n == 0 {
+                        break;
+                    }
                 }
                 // digits are in reverse order — write them back-to-front.
                 for i in (0..d).rev() {
