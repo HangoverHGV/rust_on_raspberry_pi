@@ -1,0 +1,25 @@
+[package]
+name = "rust_raspberry_pi"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+panic-halt = "0.2"
+embedded-hal = "1.0"
+
+[dependencies.rp2040-hal]
+version = "0.10"
+features = ["rt", "critical-section-impl"]
+
+[dependencies.rp2040-boot2]
+version = "0.3"
+
+[profile.dev]
+debug = true
+panic = "abort"
+
+[profile.release]
+lto = true
+panic = "abort"
