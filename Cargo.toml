@@ -8,6 +8,8 @@ cortex-m = "0.7"
 cortex-m-rt = "0.7"
 panic-halt = "0.2"
 embedded-hal = "1.0"
+usb-device = "0.3"
+usbd-serial = "0.2"
 
 [dependencies.rp2040-hal]
 version = "0.10"
