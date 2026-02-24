@@ -3,14 +3,18 @@
 
 use cortex_m_rt::entry;
 use panic_halt as _;
+
 use rp2040_hal::{
-    clocks::{init_clocks_and_plls, Clock},
-    gpio::PinState,
-    pac,
-    sio::Sio,
-    watchdog::Watchdog,
+    clocks::init_clocks_and_plls, fugit::RateExtU32, i2c::I2C, pac, sio::Sio, watchdog::Watchdog,
 };
-use embedded_hal::digital::OutputPin;
+
+use embedded_graphics::{
+    mono_font::{MonoTextStyleBuilder, ascii::FONT_6X10},
+    pixelcolor::BinaryColor,
+    prelude::*,
+    text::{Baseline, Text},
+};
+use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
 
 #[unsafe(link_section = ".boot2")]
 #[used]
@@ -36,19 +40,48 @@ fn main() -> ! {
     .unwrap();
 
     let sio = Sio::new(dp.SIO);
-    let pins = rp2040_hal::gpio::Pins::new(
-        dp.IO_BANK0,
-        dp.PADS_BANK0,
-        sio.gpio_bank0,
+    let pins =
+        rp2040_hal::gpio::Pins::new(dp.IO_BANK0, dp.PADS_BANK0, sio.gpio_bank0, &mut dp.RESETS);
+
+    // Configure I2C0 on GP4 (SDA) and GP5 (SCL) at 400 kHz
+    let i2c = I2C::i2c0(
+        dp.I2C0,
+        pins.gpio4.reconfigure(), // SDA
+        pins.gpio5.reconfigure(), // SCL
+        400u32.kHz(),
         &mut dp.RESETS,
+        &clocks.system_clock,
     );
 
-    let mut led = pins.gpio25.into_push_pull_output();
+    // Build the SSD1306 display driver
+    let interface = I2CDisplayInterface::new(i2c);
+    let mut display = Ssd1306::new(interface, DisplaySize128x32, DisplayRotation::Rotate0)
+        .into_buffered_graphics_mode();
+    display.init().unwrap();
 
+    // Draw text
+    let text_style = MonoTextStyleBuilder::new()
+        .font(&FONT_6X10)
+        .text_color(BinaryColor::On)
+        .build();
+
+    Text::with_baseline("Hello, Pico!", Point::new(0, 0), text_style, Baseline::Top)
+        .draw(&mut display)
+        .unwrap();
+
+    Text::with_baseline(
+        "Rust on RP2040",
+        Point::new(0, 18),
+        text_style,
+        Baseline::Top,
+    )
+    .draw(&mut display)
+    .unwrap();
+
+    display.flush().unwrap();
+
+    // Keep running
     loop {
-        led.set_state(PinState::High).unwrap();
-        cortex_m::asm::delay(clocks.system_clock.freq().raw() / 2);
-        led.set_state(PinState::Low).unwrap();
-        cortex_m::asm::delay(clocks.system_clock.freq().raw() / 2);
+        cortex_m::asm::wfi();
     }
 }
