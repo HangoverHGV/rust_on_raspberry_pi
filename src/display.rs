@@ -1,5 +1,5 @@
 use embedded_graphics::{
-    mono_font::{ascii::FONT_6X10, MonoTextStyleBuilder},
+    mono_font::{ascii::FONT_5X8, MonoTextStyleBuilder},
     pixelcolor::BinaryColor,
     prelude::*,
     text::{Baseline, Text},
@@ -64,25 +64,25 @@ pub fn init(
     display
 }
 
-/// Render two text rows on the 128×32 OLED and flush.
+/// Render three text rows on the 128×32 OLED and flush.
 ///
-/// - `row0`: top row    (Y = 0)  — used for UART payload
-/// - `row1`: bottom row (Y = 18) — used for last button pressed
-pub fn update(display: &mut OledDisplay, row0: &str, row1: &str) {
+/// FONT_5X8: 8 px tall, rows at Y=0 / Y=10 / Y=20 fit within 32 px.
+/// Each row holds up to 25 characters (⌊128 / 5⌋).
+///
+/// - `row0`: Y= 0 — live serial message
+/// - `row1`: Y=10 — last button pressed (hidden when empty string passed)
+/// - `row2`: Y=20 — saved serial message (Button B snapshot)
+pub fn update(display: &mut OledDisplay, row0: &str, row1: &str, row2: &str) {
     display.clear_buffer();
 
     let style = MonoTextStyleBuilder::new()
-        .font(&FONT_6X10)
+        .font(&FONT_5X8)
         .text_color(BinaryColor::On)
         .build();
 
-    Text::with_baseline(row0, Point::new(0, 0), style, Baseline::Top)
-        .draw(display)
-        .unwrap();
-
-    Text::with_baseline(row1, Point::new(0, 18), style, Baseline::Top)
-        .draw(display)
-        .unwrap();
+    Text::with_baseline(row0, Point::new(0, 0),  style, Baseline::Top).draw(display).unwrap();
+    Text::with_baseline(row1, Point::new(0, 10), style, Baseline::Top).draw(display).unwrap();
+    Text::with_baseline(row2, Point::new(0, 20), style, Baseline::Top).draw(display).unwrap();
 
     display.flush().unwrap();
 }

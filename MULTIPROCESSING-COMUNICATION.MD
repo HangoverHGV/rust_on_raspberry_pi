@@ -57,11 +57,11 @@ They run simultaneously and communicate exclusively through the **SIO FIFO** har
 │  │                         │   │                              │  │
 │  │  • Clock/PLL init       │   │  • USB CDC stack polling     │  │
 │  │  • GPIO pin init        │   │  • Reads incoming bytes      │  │
-│  │  • OLED init            │   │  • Updates OLED row 0        │  │
+│  │  • OLED init            │   │  • Updates OLED row 1        │  │
 │  │  • USB init             │   │  • Receives btn events       │  │
-│  │  • Spawn Core 1         │   │  • Updates OLED row 1        │  │
-│  │  • Poll GP14 (Btn A)    │   │  • Notifies Core 0 of data   │  │
-│  │  • Poll GP15 (Btn B)    │   │                              │  │
+│  │  • Spawn Core 1         │   │  • Toggles row 2 (Btn A)     │  │
+│  │  • Poll GP14 (Btn A)    │   │  • Saves serial to row 3 (B) │  │
+│  │  • Poll GP15 (Btn B)    │   │  • Notifies Core 0 of data   │  │
 │  │  • Toggle LED (GP25)    │   └──────────────┬──────────────┘  │
 │  │  • Blink on USB data    │                  │                  │
 │  └───────────┬─────────────┘                  │                  │
@@ -192,7 +192,7 @@ pub fn read(serial: &mut Serial<'_>, buf: &mut [u8]) -> usize {
 ```
 
 The function returns 0 if nothing is available (non-blocking). The 64-byte buffer
-in Core 1 is large enough for any message the Python script sends (max 21 bytes).
+in Core 1 is large enough for any message the Python script sends (max 25 bytes).
 
 ---
 
@@ -268,8 +268,8 @@ let sio = unsafe { &*pac::SIO::ptr() };
 if sio.fifo_st().read().vld().bit_is_set() {
     let msg = sio.fifo_rd().read().bits();
     match msg {
-        BTN_A_PRESSED => { /* update OLED row 1 */ }
-        BTN_B_PRESSED => { /* update OLED row 1 */ }
+        BTN_A_PRESSED => { /* toggle row 2 visibility */ }
+        BTN_B_PRESSED => { /* snapshot serial_line into saved_line (row 3) */ }
         _ => {}
     }
 }
@@ -375,29 +375,73 @@ Core 1 runs the `task()` function in `src/core1.rs`. It owns:
 
 ### Display state
 
-Two 21-byte arrays hold the current OLED content. 21 characters is the maximum
-that fits on one row of a 128-pixel-wide screen with `FONT_6X10` (6 pixels per
-character):
+Three 25-byte arrays hold the current OLED content. 25 characters is the maximum
+that fits on one row at `FONT_5X8` (5 pixels per character, ⌊128/5⌋ = 25):
 
 ```rust
-let mut uart_line: [u8; 21] = *b"Waiting for data...  ";
-let mut btn_line:  [u8; 21] = *b"Last btn: none       ";
+let mut serial_line: [u8; 25] = *b"Waiting for data...      ";
+let mut btn_line:    [u8; 25] = *b"Last btn: none           ";
+let mut saved_line:  [u8; 25] = *b"Saved: none              ";
+let mut serial_line_visible = true;
 ```
 
-Both are padded with spaces to ensure the full 21-character row is always rendered
-(preventing ghost characters from a previous longer message).
+All arrays are padded with spaces so that when a shorter string replaces a longer
+one, no ghost characters remain on screen.
+
+`serial_line_visible` tracks whether row 1 (the live serial message) is currently
+shown or hidden (toggled by Button A).
 
 ### Main loop
 
 ```
 loop {
     poll USB  ──► data available?
-                    yes: read bytes, update uart_line, redraw OLED,
+                    yes: read bytes, update serial_line, redraw all rows
+                         (row 2 shown/hidden per btn_line_visible),
                          send UART_MSG_RECEIVED to Core 0 via FIFO
     check FIFO ──► message from Core 0?
-                    BTN_A_PRESSED: update btn_line to "Last btn: A", redraw OLED
-                    BTN_B_PRESSED: update btn_line to "Last btn: B", redraw OLED
+                    BTN_A_PRESSED: toggle btn_line_visible, redraw
+                    BTN_B_PRESSED: snapshot serial_line → saved_line, redraw
     delay ~8 µs
+}
+```
+
+### Button A — toggle row 1 (serial message)
+
+On every press the visibility flag flips. When hidden, an empty string `""` is
+passed to `display::update()` for row 1, which leaves those pixels blank.
+
+```rust
+BTN_A_PRESSED => {
+    serial_line_visible = !serial_line_visible;
+    btn_line = *b"Last btn: A              ";
+    display::update(
+        &mut display,
+        if serial_line_visible { core::str::from_utf8(&serial_line).unwrap_or("") } else { "" },
+        core::str::from_utf8(&btn_line).unwrap_or(""),
+        core::str::from_utf8(&saved_line).unwrap_or(""),
+    );
+}
+```
+
+Pressing A an odd number of times hides row 1; an even number shows it again.
+Row 2 and row 3 are unaffected.
+
+### Button B — save serial message to row 3
+
+The current `serial_line` is copied into `saved_line` with a `"Saved: "` prefix.
+Trailing spaces are stripped before copying so the prefix is not cut off.
+
+```rust
+BTN_B_PRESSED => {
+    saved_line = *b"                         ";
+    saved_line[..7].copy_from_slice(b"Saved: ");
+    let content_len = serial_line.iter().rposition(|&b| b != b' ')
+        .map(|i| i + 1)
+        .unwrap_or(0)
+        .min(18);           // 25 - 7 prefix chars = 18 chars for content
+    saved_line[7..7 + content_len].copy_from_slice(&serial_line[..content_len]);
+    // ...redraw
 }
 ```
 
@@ -407,14 +451,15 @@ loop {
 if usb_serial::poll(&mut usb_dev, &mut serial) {
     let n = usb_serial::read(&mut serial, &mut buf);
     if n > 0 {
-        uart_line = *b"                     ";   // clear with spaces
-        let len = n.min(21);
-        uart_line[..len].copy_from_slice(&buf[..len]);
+        serial_line = *b"                         ";
+        let len = n.min(25);
+        serial_line[..len].copy_from_slice(&buf[..len]);
 
         display::update(
             &mut display,
-            core::str::from_utf8(&uart_line).unwrap_or("<utf8 err>"),
-            core::str::from_utf8(&btn_line).unwrap_or(""),
+            core::str::from_utf8(&serial_line).unwrap_or("<utf8 err>"),
+            if btn_line_visible { core::str::from_utf8(&btn_line).unwrap_or("") } else { "" },
+            core::str::from_utf8(&saved_line).unwrap_or(""),
         );
 
         // notify Core 0
@@ -448,19 +493,38 @@ display.init().unwrap();
 I2C bus speed is 400 kHz (fast mode). Pins GP4 (SDA) and GP5 (SCL) use the
 RP2040's internal pull-up resistors (set via `reconfigure()`).
 
-### Rendering two rows
+### Font choice — FONT_5X8
+
+`FONT_5X8` (5 px wide × 8 px tall) was chosen specifically to fit three rows inside
+the 32 px screen height:
+
+| Row | Y offset | Content | Visible |
+|-----|----------|---------|---------|
+| 1 | Y=0  | Live serial message | toggled by Button A |
+| 2 | Y=10 | Last button pressed | always |
+| 3 | Y=20 | Saved serial message | always |
+
+Row spacing is 10 px (8 px font + 2 px gap). The bottom of row 3 lands at Y=28,
+leaving 4 px spare before the 32 px boundary.
+
+Each row holds ⌊128 / 5⌋ = **25 characters**.
+
+### Rendering three rows
 
 ```rust
-Text::with_baseline(row0, Point::new(0, 0),  style, Baseline::Top).draw(display).unwrap();
-Text::with_baseline(row1, Point::new(0, 18), style, Baseline::Top).draw(display).unwrap();
-display.flush().unwrap();
+pub fn update(display: &mut OledDisplay, row0: &str, row1: &str, row2: &str) {
+    display.clear_buffer();
+    let style = MonoTextStyleBuilder::new().font(&FONT_5X8)
+        .text_color(BinaryColor::On).build();
+    Text::with_baseline(row0, Point::new(0, 0),  style, Baseline::Top).draw(display).unwrap();
+    Text::with_baseline(row1, Point::new(0, 10), style, Baseline::Top).draw(display).unwrap();
+    Text::with_baseline(row2, Point::new(0, 20), style, Baseline::Top).draw(display).unwrap();
+    display.flush().unwrap();
+}
 ```
 
-Row 0 (Y=0) shows the last USB serial message.
-Row 1 (Y=18) shows the last button pressed.
-
-`FONT_6X10` is 6 pixels wide × 10 pixels tall. The 128 px screen width accommodates
-⌊128 / 6⌋ = 21 characters per row.
+Passing `""` for `row1` hides it — `clear_buffer()` erases the entire framebuffer
+before each render, so no ghost pixels remain from previous content.
 
 ---
 
@@ -567,7 +631,7 @@ base   = args.message[: MAX_CHARS - len(suffix)]   # truncate base to fit
 message = base + suffix                             # e.g. "Hello Pico! 1"
 ```
 
-The total length never exceeds 21 characters (the OLED row capacity).
+The total length never exceeds 25 characters (the OLED row capacity at FONT_5X8).
 
 ### Usage examples
 
@@ -590,9 +654,10 @@ python3 tools/send_serial.py --port /dev/ttyACM0 --loop
 
 ### What you observe
 
-1. Message sent from PC → appears on OLED row 0 immediately.
+1. Message sent from PC → appears on OLED row 1 immediately.
 2. LED on the Pico flashes 3 times — visual confirmation Core 0 was notified.
-3. OLED row 1 continues to show the last button that was pressed.
+3. OLED row 2 shows the last button pressed (hidden/shown by pressing Button A).
+4. Press Button B → OLED row 3 freezes a copy of the current serial message prefixed with `"Saved: "`.
 
 ---
 
@@ -608,9 +673,9 @@ RP2040 USB peripheral (hardware)
         │  usb_serial::poll() returns true
         ▼
 Core 1 reads bytes with usb_serial::read()
-        │  copies payload into uart_line[21]
+        │  copies payload into serial_line[25]
         ▼
-display::update() redraws OLED row 0
+display::update() redraws OLED row 1 (serial), row 2 (btn, if visible), row 3 (saved)
         │  SIO FIFO write: UART_MSG_RECEIVED
         ▼
 Core 0 reads FIFO in main loop
@@ -619,7 +684,7 @@ Core 0 reads FIFO in main loop
 LED flashes 3 times (GP25)
 ```
 
-### Button pressed
+### Button A pressed — toggle row 1 (serial message)
 
 ```
 User presses Button A (GP14 → GND)
@@ -629,10 +694,25 @@ LED toggles (GP25)
         │  SIO FIFO write: BTN_A_PRESSED
         ▼
 Core 1 reads FIFO (vld bit set)
-        │
+        │  serial_line_visible = !serial_line_visible
         ▼
-btn_line = "Last btn: A          "
-display::update() redraws OLED row 1
+display::update() — row 1 shown or blank depending on flag
+                  — row 2 updated to "Last btn: A"
+```
+
+### Button B pressed — save serial to row 3
+
+```
+User presses Button B (GP15 → GND)
+        │  Core 0 detects falling edge
+        ▼
+LED blinks twice (GP25)
+        │  SIO FIFO write: BTN_B_PRESSED
+        ▼
+Core 1 reads FIFO (vld bit set)
+        │  saved_line ← "Saved: " + serial_line (trimmed, max 18 chars)
+        ▼
+display::update() — row 3 now shows the frozen snapshot
 ```
 
 ---
@@ -650,7 +730,7 @@ display::update() redraws OLED row 1
 | `usb-device` | 0.3 | USB device framework (enumeration, descriptors) |
 | `usbd-serial` | 0.2 | CDC ACM (virtual serial port) class |
 | `ssd1306` | 0.9 | SSD1306 OLED driver in buffered graphics mode |
-| `embedded-graphics` | 0.8 | Text rendering, `MonoTextStyle`, `FONT_6X10` |
+| `embedded-graphics` | 0.8 | Text rendering, `MonoTextStyle`, `FONT_5X8` |
 
 ### Cargo features used
 
