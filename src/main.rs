@@ -4,6 +4,7 @@
 mod usb_serial;
 
 use cortex_m_rt::entry;
+use embedded_hal::digital::OutputPin;
 use panic_halt as _;
 use rp2040_hal::{
     clocks::{init_clocks_and_plls, Clock},
@@ -42,7 +43,15 @@ fn main() -> ! {
     .ok()
     .unwrap();
 
-    let _sio = Sio::new(dp.SIO);
+    let sio = Sio::new(dp.SIO);
+    let pins = rp2040_hal::gpio::Pins::new(
+        dp.IO_BANK0,
+        dp.PADS_BANK0,
+        sio.gpio_bank0,
+        &mut dp.RESETS,
+    );
+    let mut led = pins.gpio25.into_push_pull_output();
+    let mut led_on = false;
 
     let (mut usb_dev, mut serial) = usb_serial::init(
         dp.USBCTRL_REGS,
@@ -72,7 +81,7 @@ fn main() -> ! {
         if !welcomed && usb_dev.state() == usb_device::device::UsbDeviceState::Configured {
             welcomed = true;
             usb_serial::write_str(&mut serial, "=== Pico Serial IO ===\r\n");
-            usb_serial::write_str(&mut serial, "Type a line and press Enter.\r\n");
+            usb_serial::write_str(&mut serial, "Commands: help, ping, status, led\r\n");
             usb_serial::write_str(&mut serial, "> ");
         }
 
@@ -99,13 +108,23 @@ fn main() -> ! {
                             // React to known commands.
                             match &line_buf[..line_len] {
                                 b"help" => {
-                                    usb_serial::write_str(&mut serial, "Commands: help, ping, status\r\n");
+                                    usb_serial::write_str(&mut serial, "Commands: help, ping, status, led\r\n");
                                 }
                                 b"ping" => {
                                     usb_serial::write_str(&mut serial, "pong\r\n");
                                 }
                                 b"status" => {
                                     usb_serial::write_str(&mut serial, "OK — running on RP2040\r\n");
+                                }
+                                b"led" => {
+                                    led_on = !led_on;
+                                    if led_on {
+                                        led.set_high().unwrap();
+                                        usb_serial::write_str(&mut serial, "LED on\r\n");
+                                    } else {
+                                        led.set_low().unwrap();
+                                        usb_serial::write_str(&mut serial, "LED off\r\n");
+                                    }
                                 }
                                 _ => {
                                     usb_serial::write_str(&mut serial, "Unknown command. Type 'help'.\r\n");
